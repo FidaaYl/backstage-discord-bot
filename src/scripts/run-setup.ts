@@ -49,8 +49,14 @@ async function main(): Promise<void> {
     console.log(
       `Roles linked:         ${report.reusedRoles.join(', ') || 'None'}`
     );
+    if (report.cleanedRoles.length > 0) {
+      console.log(`Cleaned empty roles:  ${report.cleanedRoles.join(', ')}`);
+    }
     console.log(
       `Staff roles linked:   ${report.linkedStaffRoles.join(', ') || 'None'}`
+    );
+    console.log(
+      `AutoMod rules active: ${report.automodRulesConfigured}`
     );
     console.log(
       `Channels created:     ${report.createdChannels.join(', ') || 'None'}`

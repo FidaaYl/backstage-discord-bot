@@ -10,10 +10,16 @@ export interface GuildVerificationConfig {
     extraStaffIds?: string[];
     verifiedId: string;
     unverifiedId: string;
+    boyId?: string;
+    girlId?: string;
+    memberId?: string;
+    valorantEventsId?: string;
   };
   categories: {
     verificationId: string;
     staffVerifyId: string;
+    statsCategoryId?: string;
+    chatCategoryId?: string;
   };
   channels: {
     howToVerifyId: string;
@@ -22,7 +28,17 @@ export interface GuildVerificationConfig {
     verifyRoomIds: string[];
     verifyQueueId: string;
     verificationLogsId: string;
+    automodLogsId?: string;
+    lfpId?: string;
+    statsMembersId?: string;
+    statsVerifiedId?: string;
+    statsVoiceId?: string;
     welcomeChannelId?: string;
+  };
+  automod?: {
+    bannedKeywordsRuleId?: string;
+    mentionSpamRuleId?: string;
+    maxStrikesBeforeBan: number;
   };
   settings: {
     pingStaffOnJoin: boolean;
@@ -35,6 +51,7 @@ export interface GuildVerificationConfig {
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
+const STRIKES_PATH = path.join(DATA_DIR, 'strikes.json');
 
 export function loadGuildConfig(): GuildVerificationConfig | null {
   try {
@@ -62,6 +79,28 @@ export function getConfigPath(): string {
   return CONFIG_PATH;
 }
 
+export interface StrikeRecord {
+  count: number;
+  lastOffenseAt: string;
+  history: { keyword: string; at: string }[];
+}
+
+export type StrikesMap = Record<string, StrikeRecord>;
+
+export function loadStrikes(): StrikesMap {
+  try {
+    if (!fs.existsSync(STRIKES_PATH)) return {};
+    return JSON.parse(fs.readFileSync(STRIKES_PATH, 'utf8')) as StrikesMap;
+  } catch {
+    return {};
+  }
+}
+
+export function saveStrikes(strikes: StrikesMap): void {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(STRIKES_PATH, JSON.stringify(strikes, null, 2), 'utf8');
+}
+
 /**
  * Reconstructs GuildVerificationConfig directly from Discord roles & channels.
  * Enables stateless 24/7 cloud hosting without needing persistent local disk.
@@ -81,6 +120,14 @@ export async function discoverGuildConfigFromDiscord(
   const unverifiedRole = guild.roles.cache.find(
     (r) => r.name.toLowerCase() === ROLE_NAMES.UNVERIFIED.toLowerCase()
   );
+  const boyRole = guild.roles.cache.find((r) => /boy/i.test(r.name));
+  const girlRole = guild.roles.cache.find((r) => /girl/i.test(r.name));
+  const memberRole = guild.roles.cache.find(
+    (r) => r.name.toLowerCase() === ROLE_NAMES.MEMBER.toLowerCase()
+  );
+  const valorantEventsRole = guild.roles.cache.find((r) =>
+    /valorant\s*events/i.test(r.name)
+  );
 
   const verificationCat = guild.channels.cache.find(
     (c) =>
@@ -91,6 +138,13 @@ export async function discoverGuildConfigFromDiscord(
     (c) =>
       c.type === ChannelType.GuildCategory &&
       c.name.toLowerCase() === CATEGORY_NAMES.STAFF_VERIFY.toLowerCase()
+  );
+  const statsCat = guild.channels.cache.find(
+    (c) =>
+      c.type === ChannelType.GuildCategory && /server\s*stats/i.test(c.name)
+  );
+  const chatCat = guild.channels.cache.find(
+    (c) => c.type === ChannelType.GuildCategory && /\bchat\b/i.test(c.name)
   );
 
   const findText = (name: string) =>
@@ -113,6 +167,8 @@ export async function discoverGuildConfigFromDiscord(
   const verifyRoom2 = findVoice(CHANNEL_NAMES.VERIFY_ROOM_2);
   const verifyQueue = findText(CHANNEL_NAMES.VERIFY_QUEUE);
   const verifyLogs = findText(CHANNEL_NAMES.VERIFICATION_LOGS);
+  const automodLogs = findText(CHANNEL_NAMES.AUTOMOD_LOGS);
+  const lfpChannel = findText(CHANNEL_NAMES.LFP);
 
   if (
     !staffRole ||
@@ -130,7 +186,8 @@ export async function discoverGuildConfigFromDiscord(
     return null;
   }
 
-  const staffPattern = /\b(owner|co-owner|admin|moderator|mod|staff|developer|devloper|verifier)\b/i;
+  const staffPattern =
+    /\b(owner|co-owner|admin|moderator|mod|staff|developer|devloper|verifier)\b/i;
   const extraStaffIds = [...guild.roles.cache.values()]
     .filter(
       (r) =>
@@ -152,6 +209,26 @@ export async function discoverGuildConfigFromDiscord(
       !/staff/i.test(c.name)
   );
 
+  // Discover stats voice channels inside SERVER STATS
+  let statsMembersId: string | undefined;
+  let statsVerifiedId: string | undefined;
+  let statsVoiceId: string | undefined;
+  if (statsCat) {
+    for (const ch of guild.channels.cache.values()) {
+      if (ch.parentId !== statsCat.id || ch.type !== ChannelType.GuildVoice) {
+        continue;
+      }
+      if (/members:/i.test(ch.name)) statsMembersId = ch.id;
+      else if (/verified:/i.test(ch.name)) statsVerifiedId = ch.id;
+      else if (/in\s*voice:/i.test(ch.name)) statsVoiceId = ch.id;
+    }
+  }
+
+  // Discover AutoMod rules if present
+  const rules = await guild.autoModerationRules.fetch().catch(() => null);
+  const bannedKeywordsRule = rules?.find((r) => /banned\s*keywords/i.test(r.name));
+  const mentionSpamRule = rules?.find((r) => /mention\s*spam/i.test(r.name));
+
   const discovered: GuildVerificationConfig = {
     guildId: guild.id,
     roles: {
@@ -159,10 +236,16 @@ export async function discoverGuildConfigFromDiscord(
       extraStaffIds,
       verifiedId: verifiedRole.id,
       unverifiedId: unverifiedRole.id,
+      boyId: boyRole?.id,
+      girlId: girlRole?.id,
+      memberId: memberRole?.id,
+      valorantEventsId: valorantEventsRole?.id,
     },
     categories: {
       verificationId: verificationCat.id,
       staffVerifyId: staffCat.id,
+      statsCategoryId: statsCat?.id,
+      chatCategoryId: chatCat?.id,
     },
     channels: {
       howToVerifyId: howToVerify.id,
@@ -171,7 +254,17 @@ export async function discoverGuildConfigFromDiscord(
       verifyRoomIds: [verifyRoom1.id, ...(verifyRoom2 ? [verifyRoom2.id] : [])],
       verifyQueueId: verifyQueue.id,
       verificationLogsId: verifyLogs.id,
+      automodLogsId: automodLogs?.id,
+      lfpId: lfpChannel?.id,
+      statsMembersId,
+      statsVerifiedId,
+      statsVoiceId,
       welcomeChannelId: welcomeChannel?.id,
+    },
+    automod: {
+      bannedKeywordsRuleId: bannedKeywordsRule?.id,
+      mentionSpamRuleId: mentionSpamRule?.id,
+      maxStrikesBeforeBan: 3,
     },
     settings: {
       pingStaffOnJoin: true,

@@ -27,6 +27,9 @@ import {
   saveGuildConfig,
 } from '../config/store.js';
 import { checkBotRoleHierarchy, HierarchyIssue } from '../utils/permissions.js';
+import { ensureAutoModRules } from './automodService.js';
+import { ensureLfpCreatorPanel } from './lfpService.js';
+import { updateServerStats } from './statsService.js';
 
 export interface SetupOptions {
   createStarterRooms: boolean;
@@ -39,6 +42,7 @@ export interface SetupReport {
   config: GuildVerificationConfig;
   createdRoles: string[];
   reusedRoles: string[];
+  cleanedRoles: string[];
   linkedStaffRoles: string[];
   createdChannels: string[];
   reusedChannels: string[];
@@ -46,6 +50,7 @@ export interface SetupReport {
   keptPublicChannels: string[];
   skippedPrivateChannels: string[];
   grandfatheredMembers: number;
+  automodRulesConfigured: number;
   hierarchyIssues: HierarchyIssue[];
 }
 
@@ -290,6 +295,7 @@ export async function runServerSetup(
   const prev = existingConfig?.guildId === guild.id ? existingConfig : null;
 
   const roleReport = { created: [] as string[], reused: [] as string[] };
+  const cleanedRoles: string[] = [];
   const channelReport = { created: [] as string[], reused: [] as string[] };
   const lockedChannels: string[] = [];
   const keptPublicChannels: string[] = [];
@@ -298,6 +304,22 @@ export async function runServerSetup(
   const botMember = guild.members.me ?? (await guild.members.fetchMe());
   const everyoneId = guild.roles.everyone.id;
   const keepRulesAndStats = options.keepRulesAndStatsVisible ?? true;
+
+  // 0. Clean up stray empty "new role" entries
+  await guild.members.fetch().catch(() => null);
+  for (const r of guild.roles.cache.values()) {
+    if (
+      r.name.toLowerCase() === 'new role' &&
+      !r.managed &&
+      r.editable &&
+      r.members.size === 0
+    ) {
+      await r
+        .delete('Cleaning up unused empty "new role" during Backstage setup')
+        .then(() => cleanedRoles.push(`${r.name} (${r.id})`))
+        .catch(() => null);
+    }
+  }
 
   // 1. Ensure Core Verification Roles
   const staffRole = await ensureRole(
@@ -720,6 +742,198 @@ export async function runServerSetup(
     channelReport
   );
 
+  const automodLogsChannel = await ensureTextChannel(
+    guild,
+    staffCategory,
+    prev?.channels.automodLogsId,
+    CHANNEL_NAMES.AUTOMOD_LOGS,
+    '24/7 Discord AutoMod alerts, keyword violations, and 3-strike Auto-Ban logs.',
+    [
+      {
+        id: everyoneId,
+        deny: [PermissionFlagsBits.ViewChannel],
+      },
+      {
+        id: verifiedRole.id,
+        deny: [PermissionFlagsBits.ViewChannel],
+      },
+      {
+        id: unverifiedRole.id,
+        deny: [PermissionFlagsBits.ViewChannel],
+      },
+      ...allStaffRoles.map((r) => ({
+        id: r.id,
+        allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory],
+        deny: [PermissionFlagsBits.SendMessages],
+      })),
+      {
+        id: botMember.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.EmbedLinks,
+        ],
+      },
+    ],
+    channelReport
+  );
+
+  // 3b. Ensure #🎮・lfp inside CHAT category (or fallback to main category)
+  const chatCategory = guild.channels.cache.find(
+    (c): c is CategoryChannel =>
+      c.type === ChannelType.GuildCategory && /\bchat\b/i.test(c.name)
+  );
+  let lfpChannel: TextChannel | undefined;
+  if (chatCategory) {
+    lfpChannel = await ensureTextChannel(
+      guild,
+      chatCategory,
+      prev?.channels.lfpId,
+      CHANNEL_NAMES.LFP,
+      'Looking For Party (LFP) — create or join Valorant & gaming squads live!',
+      [
+        {
+          id: everyoneId,
+          deny: [PermissionFlagsBits.ViewChannel],
+        },
+        {
+          id: unverifiedRole.id,
+          deny: [PermissionFlagsBits.ViewChannel],
+        },
+        {
+          id: verifiedRole.id,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory,
+          ],
+        },
+        ...staffFullOverwrites([
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.ManageMessages,
+        ]),
+        {
+          id: botMember.id,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.EmbedLinks,
+            PermissionFlagsBits.ManageMessages,
+            PermissionFlagsBits.ReadMessageHistory,
+          ],
+        },
+      ],
+      channelReport
+    );
+    await ensureLfpCreatorPanel(lfpChannel);
+  }
+
+  // 3c. Ensure Live Server Stats voice counters inside SERVER STATS
+  const statsCategory = guild.channels.cache.find(
+    (c): c is CategoryChannel =>
+      c.type === ChannelType.GuildCategory && /server\s*stats/i.test(c.name)
+  );
+  let statsMembersId = prev?.channels.statsMembersId;
+  let statsVerifiedId = prev?.channels.statsVerifiedId;
+  let statsVoiceId = prev?.channels.statsVoiceId;
+
+  if (statsCategory) {
+    const statOverwrites: OverwriteResolvable[] = [
+      {
+        id: everyoneId,
+        allow: [PermissionFlagsBits.ViewChannel],
+        deny: [PermissionFlagsBits.Connect],
+      },
+      {
+        id: botMember.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.Connect,
+          PermissionFlagsBits.ManageChannels,
+        ],
+      },
+    ];
+
+    // Reuse existing "Members: ..." voice channel if present
+    let membersCh =
+      (statsMembersId
+        ? guild.channels.cache.get(statsMembersId)
+        : undefined) ??
+      guild.channels.cache.find(
+        (c) =>
+          c.parentId === statsCategory.id &&
+          c.type === ChannelType.GuildVoice &&
+          /members:/i.test(c.name)
+      );
+    if (!membersCh) {
+      membersCh = await ensureVoiceChannel(
+        guild,
+        statsCategory,
+        undefined,
+        `👥 Members: ${guild.memberCount}`,
+        statOverwrites,
+        channelReport
+      );
+    } else if (membersCh.type === ChannelType.GuildVoice) {
+      await membersCh.permissionOverwrites
+        .set(statOverwrites, 'Syncing stats channel overwrites')
+        .catch(() => null);
+    }
+    statsMembersId = membersCh.id;
+
+    let verifiedCh =
+      (statsVerifiedId
+        ? guild.channels.cache.get(statsVerifiedId)
+        : undefined) ??
+      guild.channels.cache.find(
+        (c) =>
+          c.parentId === statsCategory.id &&
+          c.type === ChannelType.GuildVoice &&
+          /verified:/i.test(c.name)
+      );
+    if (!verifiedCh) {
+      verifiedCh = await ensureVoiceChannel(
+        guild,
+        statsCategory,
+        undefined,
+        '✅ Verified: 0',
+        statOverwrites,
+        channelReport
+      );
+    }
+    statsVerifiedId = verifiedCh.id;
+
+    let voiceCh =
+      (statsVoiceId ? guild.channels.cache.get(statsVoiceId) : undefined) ??
+      guild.channels.cache.find(
+        (c) =>
+          c.parentId === statsCategory.id &&
+          c.type === ChannelType.GuildVoice &&
+          /in\s*voice:/i.test(c.name)
+      );
+    if (!voiceCh) {
+      voiceCh = await ensureVoiceChannel(
+        guild,
+        statsCategory,
+        undefined,
+        '🎙️ In Voice: 0',
+        statOverwrites,
+        channelReport
+      );
+    }
+    statsVoiceId = voiceCh.id;
+  }
+
+  // 3d. Configure 24/7 Discord Native AutoMod (Banned Keywords + Mention Spam)
+  const automodResult = await ensureAutoModRules(
+    guild,
+    automodLogsChannel.id,
+    extraStaffRoles.map((r) => r.id)
+  );
+
   // Post / update instructions panel
   await ensureHowToVerifyPanel(howToVerifyChannel, waitingRoomChannel.id, guild.name);
 
@@ -755,6 +969,8 @@ export async function runServerSetup(
     verifyRoom2.id,
     verifyQueueChannel.id,
     verificationLogsChannel.id,
+    automodLogsChannel.id,
+    ...(lfpChannel ? [lfpChannel.id] : []),
   ]);
 
   let detectedWelcomeChannelId = prev?.channels.welcomeChannelId;
@@ -933,6 +1149,15 @@ export async function runServerSetup(
     }
   }
 
+  const boyRole = guild.roles.cache.find((r) => /boy/i.test(r.name));
+  const girlRole = guild.roles.cache.find((r) => /girl/i.test(r.name));
+  const memberRole = guild.roles.cache.find(
+    (r) => r.name.toLowerCase() === ROLE_NAMES.MEMBER.toLowerCase()
+  );
+  const valorantEventsRole = guild.roles.cache.find((r) =>
+    /valorant\s*events/i.test(r.name)
+  );
+
   const config: GuildVerificationConfig = {
     guildId: guild.id,
     roles: {
@@ -940,10 +1165,16 @@ export async function runServerSetup(
       extraStaffIds: extraStaffRoles.map((r) => r.id),
       verifiedId: verifiedRole.id,
       unverifiedId: unverifiedRole.id,
+      boyId: boyRole?.id,
+      girlId: girlRole?.id,
+      memberId: memberRole?.id,
+      valorantEventsId: valorantEventsRole?.id,
     },
     categories: {
       verificationId: verificationCategory.id,
       staffVerifyId: staffCategory.id,
+      statsCategoryId: statsCategory?.id,
+      chatCategoryId: chatCategory?.id,
     },
     channels: {
       howToVerifyId: howToVerifyChannel.id,
@@ -952,7 +1183,17 @@ export async function runServerSetup(
       verifyRoomIds: [verifyRoom1.id, verifyRoom2.id],
       verifyQueueId: verifyQueueChannel.id,
       verificationLogsId: verificationLogsChannel.id,
+      automodLogsId: automodLogsChannel.id,
+      lfpId: lfpChannel?.id,
+      statsMembersId,
+      statsVerifiedId,
+      statsVoiceId,
       welcomeChannelId: detectedWelcomeChannelId,
+    },
+    automod: {
+      bannedKeywordsRuleId: automodResult.bannedKeywordsRuleId,
+      mentionSpamRuleId: automodResult.mentionSpamRuleId,
+      maxStrikesBeforeBan: prev?.automod?.maxStrikesBeforeBan ?? 3,
     },
     settings: prev?.settings ?? {
       pingStaffOnJoin: true,
@@ -965,6 +1206,9 @@ export async function runServerSetup(
 
   saveGuildConfig(config);
 
+  // Immediately sync live Server Stats counts
+  await updateServerStats(guild, config, true);
+
   const hierarchyIssues = checkBotRoleHierarchy(guild, [
     verifiedRole,
     unverifiedRole,
@@ -974,6 +1218,7 @@ export async function runServerSetup(
     config,
     createdRoles: roleReport.created,
     reusedRoles: roleReport.reused,
+    cleanedRoles,
     linkedStaffRoles: extraStaffRoles.map((r) => r.name),
     createdChannels: channelReport.created,
     reusedChannels: channelReport.reused,
@@ -981,6 +1226,9 @@ export async function runServerSetup(
     keptPublicChannels,
     skippedPrivateChannels,
     grandfatheredMembers,
+    automodRulesConfigured:
+      (automodResult.bannedKeywordsRuleId ? 1 : 0) +
+      (automodResult.mentionSpamRuleId ? 1 : 0),
     hierarchyIssues,
   };
 }

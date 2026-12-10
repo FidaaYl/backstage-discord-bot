@@ -10,18 +10,32 @@ import {
   ModalBuilder,
   ModalSubmitInteraction,
   PermissionFlagsBits,
+  TextChannel,
   TextInputBuilder,
   TextInputStyle,
 } from 'discord.js';
 import { CUSTOM_IDS, EMBED_COLORS } from '../config/constants.js';
 import type { BotEnv } from '../config/env.js';
-import { loadGuildConfig } from '../config/store.js';
+import { loadGuildConfig, loadStrikes, saveStrikes } from '../config/store.js';
+import {
+  addBannedKeyword,
+  getBannedKeywordsRule,
+  removeBannedKeyword,
+} from '../services/automodService.js';
+import {
+  buildLfpCreateModal,
+  createLfpParty,
+  handleLfpPartyAction,
+} from '../services/lfpService.js';
 import { runServerSetup } from '../services/serverSetup.js';
+import { scheduleStatsUpdate, updateServerStats } from '../services/statsService.js';
 import {
   approveMember,
   checkNotifyCooldown,
+  GenderChoice,
   pullMemberToVerifyRoom,
   rejectMember,
+  setMemberGender,
   unverifyMember,
   upsertQueueCard,
 } from '../services/verificationService.js';
@@ -44,11 +58,12 @@ async function handleSlashCommand(
   }
 
   const guild = interaction.guild;
-  const staff = interaction.member;
+  const actor = interaction.member;
   const config = loadGuildConfig();
 
+  // /setup-server (Admin only)
   if (interaction.commandName === 'setup-server') {
-    if (!staff.permissions.has(PermissionFlagsBits.Administrator)) {
+    if (!actor.permissions.has(PermissionFlagsBits.Administrator)) {
       await interaction.reply({
         content: 'Only server Administrators can run `/setup-server`.',
         flags: MessageFlags.Ephemeral,
@@ -66,6 +81,7 @@ async function handleSlashCommand(
     const report = await runServerSetup(guild, {
       lockExistingChannels: lockExisting,
       createStarterRooms,
+      keepRulesAndStatsVisible: true,
     });
 
     const embed = new EmbedBuilder()
@@ -74,10 +90,10 @@ async function handleSlashCommand(
           ? EMBED_COLORS.WARNING
           : EMBED_COLORS.SUCCESS
       )
-      .setTitle('🛠️ The Backstage — Voice Verification Setup Complete')
+      .setTitle('🛠️ The Backstage — Setup Complete')
       .addFields(
         {
-          name: 'Roles',
+          name: 'Roles & Cleanup',
           value: [
             report.createdRoles.length
               ? `Created: ${report.createdRoles.join(', ')}`
@@ -85,29 +101,37 @@ async function handleSlashCommand(
             report.reusedRoles.length
               ? `Linked: ${report.reusedRoles.join(', ')}`
               : null,
+            report.cleanedRoles.length
+              ? `Cleaned empty roles: ${report.cleanedRoles.length}`
+              : null,
           ]
             .filter(Boolean)
             .join('\n') || 'None',
           inline: false,
         },
         {
-          name: 'Verification Channels',
+          name: 'Channels Configured',
           value: [
             `Instructions: <#${report.config.channels.howToVerifyId}>`,
             `Waiting Room: <#${report.config.channels.waitingRoomId}>`,
-            `Verify Rooms: ${report.config.channels.verifyRoomIds
-              .map((id) => `<#${id}>`)
-              .join(', ')}`,
             `Staff Queue: <#${report.config.channels.verifyQueueId}>`,
-            `Audit Logs: <#${report.config.channels.verificationLogsId}>`,
-          ].join('\n'),
+            `Verify Logs: <#${report.config.channels.verificationLogsId}>`,
+            report.config.channels.automodLogsId
+              ? `AutoMod Logs: <#${report.config.channels.automodLogsId}>`
+              : null,
+            report.config.channels.lfpId
+              ? `LFP Channel: <#${report.config.channels.lfpId}>`
+              : null,
+          ]
+            .filter(Boolean)
+            .join('\n'),
           inline: false,
         },
         {
-          name: 'Channel Lockdown',
+          name: 'Protection & Stats',
           value: [
-            `Locked for Verified: **${report.lockedChannels.length}** channel(s)/categories`,
-            `Kept Private (skipped): **${report.skippedPrivateChannels.length}**`,
+            `Locked rooms: **${report.lockedChannels.length}**`,
+            `24/7 Discord AutoMod rules: **${report.automodRulesConfigured}**`,
           ].join('\n'),
           inline: false,
         }
@@ -126,24 +150,141 @@ async function handleSlashCommand(
     return;
   }
 
-  // All other commands require active setup + Staff permission
   if (!config || config.guildId !== guild.id) {
     await interaction.reply({
       content:
-        'Voice verification is not configured for this server yet. Run `/setup-server` (or `npm run setup`) first.',
+        'Server configuration is not active yet. Run `/setup-server` (or `npm run setup`) first.',
       flags: MessageFlags.Ephemeral,
     });
     return;
   }
 
-  if (!isStaffMember(staff, config)) {
+  // /lfp — available to ALL Verified members & Staff!
+  if (interaction.commandName === 'lfp') {
+    if (!isVerifiedMember(actor, config)) {
+      await interaction.reply({
+        content: 'You must complete Voice Verification before creating an LFP party.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const mode = interaction.options.getString('mode', true);
+    const size = interaction.options.getInteger('size') ?? 5;
+    const rank = interaction.options.getString('rank') ?? 'Any Rank';
+    const note = interaction.options.getString('note') ?? '';
+    const pingEvents = interaction.options.getBoolean('ping_events') ?? false;
+
+    const fallbackChannel =
+      interaction.channel?.type === ChannelType.GuildText
+        ? (interaction.channel as TextChannel)
+        : undefined;
+
+    const res = await createLfpParty(actor, config, {
+      mode,
+      maxSize: size,
+      rank,
+      note,
+      pingEvents,
+      fallbackChannel,
+    });
+    await interaction.editReply({ content: res.message });
+    return;
+  }
+
+  // All remaining commands require Staff / Admin permission
+  if (!isStaffMember(actor, config)) {
     await interaction.reply({
-      content: 'You need the `Staff` role (or Administrator permission) to use this command.',
+      content: 'You need a Staff/Verifier role (or Administrator permission) to use this command.',
       flags: MessageFlags.Ephemeral,
     });
     return;
   }
 
+  // /refresh-stats
+  if (interaction.commandName === 'refresh-stats') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const stats = await updateServerStats(guild, config, true);
+    await interaction.editReply({
+      content: `📊 Server Stats refreshed! **Members:** ${stats.total} | **Verified:** ${stats.verified} | **In Voice:** ${stats.inVoice}`,
+    });
+    return;
+  }
+
+  // /banword add|remove|list
+  if (interaction.commandName === 'banword') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const sub = interaction.options.getSubcommand();
+
+    if (sub === 'add') {
+      const word = interaction.options.getString('word', true);
+      const res = await addBannedKeyword(guild, config, word);
+      await interaction.editReply({ content: res.message });
+      return;
+    }
+
+    if (sub === 'remove') {
+      const word = interaction.options.getString('word', true);
+      const res = await removeBannedKeyword(guild, config, word);
+      await interaction.editReply({ content: res.message });
+      return;
+    }
+
+    const rule = await getBannedKeywordsRule(guild, config);
+    const words = rule?.triggerMetadata.keywordFilter ?? [];
+    const embed = new EmbedBuilder()
+      .setColor(EMBED_COLORS.PRIMARY)
+      .setTitle(`🚫 24/7 Banned Keywords (${words.length})`)
+      .setDescription(
+        words.length > 0
+          ? words.map((w) => `\`${w}\``).join(', ')
+          : '*No banned keywords configured yet.*'
+      )
+      .setFooter({
+        text: `Auto-Timeout: 5m • Auto-Ban at ${config.automod?.maxStrikesBeforeBan ?? 3} strikes`,
+      });
+    await interaction.editReply({ embeds: [embed] });
+    return;
+  }
+
+  // /strikes view|reset
+  if (interaction.commandName === 'strikes') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const action = interaction.options.getString('action', true);
+    const targetUser = interaction.options.getUser('member', true);
+    const strikes = loadStrikes();
+    const maxStrikes = config.automod?.maxStrikesBeforeBan ?? 3;
+
+    if (action === 'reset') {
+      delete strikes[targetUser.id];
+      saveStrikes(strikes);
+      await interaction.editReply({
+        content: `✅ Reset AutoMod keyword strikes for <@${targetUser.id}> back to **0/${maxStrikes}**.`,
+      });
+      return;
+    }
+
+    const rec = strikes[targetUser.id];
+    if (!rec || rec.count === 0) {
+      await interaction.editReply({
+        content: `✅ <@${targetUser.id}> has **0/${maxStrikes}** AutoMod strikes.`,
+      });
+      return;
+    }
+
+    const recentList = rec.history
+      .slice(-5)
+      .map((h) => `• \`${h.keyword}\` (${h.at.slice(0, 10)})`)
+      .join('\n');
+    await interaction.editReply({
+      content: `🚨 <@${targetUser.id}> has **${rec.count}/${maxStrikes}** strikes:\n${recentList}`,
+    });
+    return;
+  }
+
+  // /verify-status
   if (interaction.commandName === 'verify-status') {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     await guild.members.fetch().catch(() => null);
@@ -158,12 +299,14 @@ async function handleSlashCommand(
     const unverifiedRole = guild.roles.cache.get(config.roles.unverifiedId);
     const issues = checkBotRoleHierarchy(
       guild,
-      [verifiedRole, unverifiedRole].filter((r): r is NonNullable<typeof r> => Boolean(r))
+      [verifiedRole, unverifiedRole].filter(
+        (r): r is NonNullable<typeof r> => Boolean(r)
+      )
     );
 
     const embed = new EmbedBuilder()
       .setColor(issues.length ? EMBED_COLORS.WARNING : EMBED_COLORS.PRIMARY)
-      .setTitle('📊 Voice Verification Status')
+      .setTitle('📊 The Backstage — Verification & System Status')
       .addFields(
         { name: 'Waiting in Lobby VC', value: `${waitingCount}`, inline: true },
         {
@@ -181,8 +324,14 @@ async function handleSlashCommand(
           value: [
             `Waiting Room: <#${config.channels.waitingRoomId}>`,
             `Staff Queue: <#${config.channels.verifyQueueId}>`,
-            `Logs: <#${config.channels.verificationLogsId}>`,
-          ].join('\n'),
+            `Verify Logs: <#${config.channels.verificationLogsId}>`,
+            config.channels.automodLogsId
+              ? `AutoMod Logs: <#${config.channels.automodLogsId}>`
+              : null,
+            config.channels.lfpId ? `LFP: <#${config.channels.lfpId}>` : null,
+          ]
+            .filter(Boolean)
+            .join('\n'),
           inline: false,
         }
       )
@@ -196,7 +345,7 @@ async function handleSlashCommand(
     } else {
       embed.addFields({
         name: 'Health Check',
-        value: '✅ Bot role hierarchy & channel links look healthy.',
+        value: '✅ Bot role hierarchy, AutoMod, LFP & stats look healthy.',
       });
     }
 
@@ -204,6 +353,7 @@ async function handleSlashCommand(
     return;
   }
 
+  // Member-targeted staff commands: acknowledge IMMEDIATELY before fetching member
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const targetUser = interaction.options.getUser('member', true);
@@ -216,15 +366,26 @@ async function handleSlashCommand(
     return;
   }
 
+  if (interaction.commandName === 'gender') {
+    const choice = interaction.options.getString('role', true) as GenderChoice;
+    const res = await setMemberGender(targetMember, actor, config, choice);
+    await interaction.editReply({ content: res.message });
+    return;
+  }
+
   if (interaction.commandName === 'verify') {
+    const gender = (interaction.options.getString('gender') ?? 'none') as GenderChoice;
     const note = interaction.options.getString('note') ?? undefined;
     const res = await approveMember(
       targetMember,
-      staff,
+      actor,
       config,
       env.minAccountAgeDays,
-      note
+      note,
+      undefined,
+      gender
     );
+    scheduleStatsUpdate(guild, config);
     await interaction.editReply({ content: res.message });
     return;
   }
@@ -232,7 +393,7 @@ async function handleSlashCommand(
   if (interaction.commandName === 'pull') {
     const res = await pullMemberToVerifyRoom(
       targetMember,
-      staff,
+      actor,
       config,
       env.minAccountAgeDays
     );
@@ -245,7 +406,7 @@ async function handleSlashCommand(
     const kick = interaction.options.getBoolean('kick') ?? false;
     const res = await rejectMember(
       targetMember,
-      staff,
+      actor,
       config,
       env.minAccountAgeDays,
       reason,
@@ -257,7 +418,8 @@ async function handleSlashCommand(
 
   if (interaction.commandName === 'unverify') {
     const reason = interaction.options.getString('reason') ?? undefined;
-    const res = await unverifyMember(targetMember, staff, config, reason);
+    const res = await unverifyMember(targetMember, actor, config, reason);
+    scheduleStatsUpdate(guild, config);
     await interaction.editReply({ content: res.message });
   }
 }
@@ -276,9 +438,54 @@ async function handleButtonInteraction(
 
   if (!config || config.guildId !== guild.id) {
     await interaction.reply({
-      content: 'Verification system is not configured yet.',
+      content: 'System is not configured yet.',
       flags: MessageFlags.Ephemeral,
     });
+    return;
+  }
+
+  // LFP Create Button -> open modal IMMEDIATELY (zero network calls before showModal!)
+  if (interaction.customId === CUSTOM_IDS.LFP_CREATE_BTN) {
+    if (!isVerifiedMember(actor, config)) {
+      await interaction.reply({
+        content: 'Complete Voice Verification first to create an LFP party.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    await interaction.showModal(buildLfpCreateModal());
+    return;
+  }
+
+  // LFP Join / Leave / Close Buttons
+  if (
+    interaction.customId.startsWith(CUSTOM_IDS.LFP_JOIN_PREFIX) ||
+    interaction.customId.startsWith(CUSTOM_IDS.LFP_LEAVE_PREFIX) ||
+    interaction.customId.startsWith(CUSTOM_IDS.LFP_CLOSE_PREFIX)
+  ) {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    let action: 'join' | 'leave' | 'close' = 'join';
+    let partyId = '';
+    if (interaction.customId.startsWith(CUSTOM_IDS.LFP_JOIN_PREFIX)) {
+      action = 'join';
+      partyId = interaction.customId.slice(CUSTOM_IDS.LFP_JOIN_PREFIX.length);
+    } else if (interaction.customId.startsWith(CUSTOM_IDS.LFP_LEAVE_PREFIX)) {
+      action = 'leave';
+      partyId = interaction.customId.slice(CUSTOM_IDS.LFP_LEAVE_PREFIX.length);
+    } else {
+      action = 'close';
+      partyId = interaction.customId.slice(CUSTOM_IDS.LFP_CLOSE_PREFIX.length);
+    }
+
+    const res = await handleLfpPartyAction(
+      action,
+      partyId,
+      actor,
+      interaction.message,
+      isStaffMember(actor, config)
+    );
+    await interaction.editReply({ content: res.reply });
     return;
   }
 
@@ -332,7 +539,6 @@ async function handleButtonInteraction(
   }
 
   if (interaction.customId.startsWith(CUSTOM_IDS.QUEUE_PULL_PREFIX)) {
-    // Acknowledge IMMEDIATELY before any REST fetches to avoid Discord's 3s timeout
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const userId = interaction.customId.slice(CUSTOM_IDS.QUEUE_PULL_PREFIX.length);
     const target = await guild.members.fetch(userId).catch(() => null);
@@ -355,10 +561,26 @@ async function handleButtonInteraction(
     return;
   }
 
-  if (interaction.customId.startsWith(CUSTOM_IDS.QUEUE_APPROVE_PREFIX)) {
-    // Acknowledge IMMEDIATELY before any REST fetches to avoid Discord's 3s timeout
+  // Verify (Boy), Verify (Girl), or legacy Verify button
+  if (
+    interaction.customId.startsWith(CUSTOM_IDS.QUEUE_APPROVE_BOY_PREFIX) ||
+    interaction.customId.startsWith(CUSTOM_IDS.QUEUE_APPROVE_GIRL_PREFIX) ||
+    interaction.customId.startsWith(CUSTOM_IDS.QUEUE_APPROVE_PREFIX)
+  ) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    const userId = interaction.customId.slice(CUSTOM_IDS.QUEUE_APPROVE_PREFIX.length);
+
+    let userId = '';
+    let gender: GenderChoice = 'none';
+    if (interaction.customId.startsWith(CUSTOM_IDS.QUEUE_APPROVE_BOY_PREFIX)) {
+      userId = interaction.customId.slice(CUSTOM_IDS.QUEUE_APPROVE_BOY_PREFIX.length);
+      gender = 'boy';
+    } else if (interaction.customId.startsWith(CUSTOM_IDS.QUEUE_APPROVE_GIRL_PREFIX)) {
+      userId = interaction.customId.slice(CUSTOM_IDS.QUEUE_APPROVE_GIRL_PREFIX.length);
+      gender = 'girl';
+    } else {
+      userId = interaction.customId.slice(CUSTOM_IDS.QUEUE_APPROVE_PREFIX.length);
+    }
+
     const target = await guild.members.fetch(userId).catch(() => null);
     if (!target) {
       await interaction.editReply({
@@ -367,15 +589,19 @@ async function handleButtonInteraction(
       return;
     }
 
-    console.log(`[verify] ${actor.user.tag} clicked Verify for ${target.user.tag}`);
+    console.log(
+      `[verify] ${actor.user.tag} clicked Verify (${gender}) for ${target.user.tag}`
+    );
     const res = await approveMember(
       target,
       actor,
       config,
       env.minAccountAgeDays,
       undefined,
-      interaction.message
+      interaction.message,
+      gender
     );
+    scheduleStatsUpdate(guild, config);
     await interaction.editReply({ content: res.message });
     return;
   }
@@ -419,16 +645,44 @@ async function handleModalSubmit(
     return;
   }
 
-  if (!interaction.customId.startsWith(CUSTOM_IDS.REJECT_MODAL_PREFIX)) {
-    return;
-  }
-
   const config = loadGuildConfig();
   if (!config || config.guildId !== interaction.guild.id) {
     await interaction.reply({
-      content: 'Verification system is not configured.',
+      content: 'Server system is not configured.',
       flags: MessageFlags.Ephemeral,
     });
+    return;
+  }
+
+  // LFP Create Modal Submission
+  if (interaction.customId === CUSTOM_IDS.LFP_CREATE_MODAL) {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const mode = interaction.fields.getTextInputValue(CUSTOM_IDS.LFP_MODE_INPUT);
+    const sizeRaw = Number(
+      interaction.fields.getTextInputValue(CUSTOM_IDS.LFP_SIZE_INPUT)
+    );
+    const rank = interaction.fields.getTextInputValue(CUSTOM_IDS.LFP_RANK_INPUT);
+    const note = interaction.fields.getTextInputValue(CUSTOM_IDS.LFP_NOTE_INPUT);
+
+    const fallbackChannel =
+      interaction.channel?.type === ChannelType.GuildText
+        ? (interaction.channel as TextChannel)
+        : undefined;
+
+    const res = await createLfpParty(interaction.member, config, {
+      mode,
+      maxSize: Number.isFinite(sizeRaw) ? sizeRaw : 5,
+      rank,
+      note,
+      pingEvents: false,
+      fallbackChannel,
+    });
+    await interaction.editReply({ content: res.message });
+    return;
+  }
+
+  if (!interaction.customId.startsWith(CUSTOM_IDS.REJECT_MODAL_PREFIX)) {
     return;
   }
 
@@ -441,7 +695,6 @@ async function handleModalSubmit(
     return;
   }
 
-  // Acknowledge IMMEDIATELY before fetching the target member
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const userId = interaction.customId.slice(CUSTOM_IDS.REJECT_MODAL_PREFIX.length);
@@ -460,7 +713,9 @@ async function handleModalSubmit(
     .toLowerCase();
   const shouldKick = actionRaw === 'kick' || actionRaw === 'yes';
 
-  console.log(`[verify] ${staff.user.tag} rejected ${target.user.tag} (kick=${shouldKick})`);
+  console.log(
+    `[verify] ${staff.user.tag} rejected ${target.user.tag} (kick=${shouldKick})`
+  );
   const res = await rejectMember(
     target,
     staff,

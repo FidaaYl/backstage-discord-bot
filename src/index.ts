@@ -6,6 +6,7 @@ import {
   loadGuildConfig,
 } from './config/store.js';
 import { registerEventHandlers } from './handlers/events.js';
+import { updateServerStats } from './services/statsService.js';
 
 function startHealthServer(client: Client): http.Server | null {
   const portRaw = process.env.PORT;
@@ -45,6 +46,7 @@ async function main(): Promise<void> {
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMembers,
       GatewayIntentBits.GuildVoiceStates,
+      GatewayIntentBits.AutoModerationExecution,
     ],
   });
 
@@ -97,8 +99,9 @@ async function main(): Promise<void> {
       );
     } else {
       console.log(
-        `🎙️  Voice Verification active on "${guild.name}" (Waiting Room ID: ${cfg.channels.waitingRoomId})`
+        `🎙️  Voice Verification, LFP, Stats & AutoMod active on "${guild.name}" (Waiting Room ID: ${cfg.channels.waitingRoomId})`
       );
+      await updateServerStats(guild, cfg, true).catch(() => null);
     }
   });
 

@@ -114,14 +114,20 @@ function buildQueueButtons(
   return new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`${CUSTOM_IDS.QUEUE_PULL_PREFIX}${userId}`)
-      .setLabel('Pull to Verify Room')
+      .setLabel('Pull')
       .setEmoji('🎧')
       .setStyle(ButtonStyle.Primary)
       .setDisabled(disabled),
     new ButtonBuilder()
-      .setCustomId(`${CUSTOM_IDS.QUEUE_APPROVE_PREFIX}${userId}`)
-      .setLabel('Verify & Unlock')
-      .setEmoji('✅')
+      .setCustomId(`${CUSTOM_IDS.QUEUE_APPROVE_BOY_PREFIX}${userId}`)
+      .setLabel('Verify (Boy)')
+      .setEmoji('☁️')
+      .setStyle(ButtonStyle.Success)
+      .setDisabled(disabled),
+    new ButtonBuilder()
+      .setCustomId(`${CUSTOM_IDS.QUEUE_APPROVE_GIRL_PREFIX}${userId}`)
+      .setLabel('Verify (Girl)')
+      .setEmoji('🌸')
       .setStyle(ButtonStyle.Success)
       .setDisabled(disabled),
     new ButtonBuilder()
@@ -295,13 +301,57 @@ export async function pullMemberToVerifyRoom(
   };
 }
 
+export type GenderChoice = 'boy' | 'girl' | 'none';
+
+export async function setMemberGender(
+  target: GuildMember,
+  staff: GuildMember,
+  config: GuildVerificationConfig,
+  gender: GenderChoice
+): Promise<{ ok: boolean; message: string; label?: string }> {
+  const boyId = config.roles.boyId;
+  const girlId = config.roles.girlId;
+
+  if (gender === 'boy') {
+    if (!boyId) return { ok: false, message: 'Boy role is not configured.' };
+    if (girlId && target.roles.cache.has(girlId)) {
+      await target.roles.remove(girlId, `Gender set to Boy by ${staff.user.tag}`).catch(() => null);
+    }
+    if (!target.roles.cache.has(boyId)) {
+      await target.roles.add(boyId, `Gender set to Boy by ${staff.user.tag}`);
+    }
+    return { ok: true, message: `☁️ Set <@${target.id}>'s gender role to **Boy**.`, label: '☁️ Boy' };
+  }
+
+  if (gender === 'girl') {
+    if (!girlId) return { ok: false, message: 'Girl role is not configured.' };
+    if (boyId && target.roles.cache.has(boyId)) {
+      await target.roles.remove(boyId, `Gender set to Girl by ${staff.user.tag}`).catch(() => null);
+    }
+    if (!target.roles.cache.has(girlId)) {
+      await target.roles.add(girlId, `Gender set to Girl by ${staff.user.tag}`);
+    }
+    return { ok: true, message: `🌸 Set <@${target.id}>'s gender role to **Girl**.`, label: '🌸 Girl' };
+  }
+
+  // Remove gender roles
+  if (boyId && target.roles.cache.has(boyId)) {
+    await target.roles.remove(boyId, `Gender role cleared by ${staff.user.tag}`).catch(() => null);
+  }
+  if (girlId && target.roles.cache.has(girlId)) {
+    await target.roles.remove(girlId, `Gender role cleared by ${staff.user.tag}`).catch(() => null);
+  }
+  return { ok: true, message: `Cleared gender roles from <@${target.id}>.` };
+}
+
 export async function approveMember(
   target: GuildMember,
   staff: GuildMember,
   config: GuildVerificationConfig,
   minAccountAgeDays: number,
   note?: string,
-  sourceMessage?: Message
+  sourceMessage?: Message,
+  gender?: GenderChoice
 ): Promise<{ ok: boolean; message: string }> {
   const verifiedRole = target.guild.roles.cache.get(config.roles.verifiedId);
   if (!verifiedRole) {
@@ -327,6 +377,15 @@ export async function approveMember(
     await target.roles
       .add(memberRole, `Voice verified by ${staff.user.tag}`)
       .catch(() => null);
+  }
+
+  // Apply Gender role if chosen during Voice Verification
+  let genderLabel = '';
+  if (gender === 'boy' || gender === 'girl') {
+    const gRes = await setMemberGender(target, staff, config, gender);
+    if (gRes.ok && gRes.label) {
+      genderLabel = gRes.label;
+    }
   }
 
   if (
@@ -355,7 +414,9 @@ export async function approveMember(
 
   // Update queue card to Verified
   await upsertQueueCard(target, config, 'verified', minAccountAgeDays, {
-    detail: `Approved by <@${staff.id}>${note ? `\nNote: ${note}` : ''}`,
+    detail: `Approved by <@${staff.id}>${genderLabel ? ` (${genderLabel})` : ''}${
+      note ? `\nNote: ${note}` : ''
+    }`,
     sourceMessage,
   });
 
@@ -403,6 +464,9 @@ export async function approveMember(
     )
     .setTimestamp();
 
+  if (genderLabel) {
+    logEmbed.addFields({ name: 'Gender Role', value: genderLabel, inline: true });
+  }
   if (note) {
     logEmbed.addFields({ name: 'Staff Note', value: note, inline: false });
   }
@@ -411,7 +475,9 @@ export async function approveMember(
 
   return {
     ok: true,
-    message: `✅ Verified <@${target.id}>! All Backstage channels are now unlocked for them and the verification zone is hidden.`,
+    message: `✅ Verified <@${target.id}>${
+      genderLabel ? ` as **${genderLabel}**` : ''
+    }! All Backstage channels are now unlocked for them and the verification zone is hidden.`,
   };
 }
 
