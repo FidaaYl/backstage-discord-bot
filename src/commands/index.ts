@@ -133,6 +133,12 @@ export const slashCommands = [
         .setDescription('Game or mode (e.g., Valorant Comp, 5 Stack, Unrated)')
         .setRequired(true)
     )
+    .addStringOption((opt) =>
+      opt
+        .setName('code')
+        .setDescription('Party Code / Lobby Code or Riot ID (e.g., ABC123)')
+        .setRequired(false)
+    )
     .addIntegerOption((opt) =>
       opt
         .setName('size')

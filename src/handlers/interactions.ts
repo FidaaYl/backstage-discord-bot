@@ -23,9 +23,12 @@ import {
   removeBannedKeyword,
 } from '../services/automodService.js';
 import {
+  buildLfpCodeModal,
   buildLfpCreateModal,
   createLfpParty,
+  getActiveParty,
   handleLfpPartyAction,
+  updateLfpPartyCode,
 } from '../services/lfpService.js';
 import { runServerSetup } from '../services/serverSetup.js';
 import { scheduleStatsUpdate, updateServerStats } from '../services/statsService.js';
@@ -172,6 +175,7 @@ async function handleSlashCommand(
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const mode = interaction.options.getString('mode', true);
+    const code = interaction.options.getString('code') ?? '';
     const size = interaction.options.getInteger('size') ?? 5;
     const rank = interaction.options.getString('rank') ?? 'Any Rank';
     const note = interaction.options.getString('note') ?? '';
@@ -184,6 +188,7 @@ async function handleSlashCommand(
 
     const res = await createLfpParty(actor, config, {
       mode,
+      code,
       maxSize: size,
       rank,
       note,
@@ -457,6 +462,28 @@ async function handleButtonInteraction(
     return;
   }
 
+  // LFP Update Code Button -> open code modal immediately for Host or Staff
+  if (interaction.customId.startsWith(CUSTOM_IDS.LFP_CODE_PREFIX)) {
+    const partyId = interaction.customId.slice(CUSTOM_IDS.LFP_CODE_PREFIX.length);
+    const party = getActiveParty(partyId);
+    if (!party || party.closed) {
+      await interaction.reply({
+        content: 'This LFP party is closed or no longer active.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (actor.id !== party.hostId && !isStaffMember(actor, config)) {
+      await interaction.reply({
+        content: 'Only the party host (or Staff) can update the party code.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    await interaction.showModal(buildLfpCodeModal(partyId, party.code));
+    return;
+  }
+
   // LFP Join / Leave / Close Buttons
   if (
     interaction.customId.startsWith(CUSTOM_IDS.LFP_JOIN_PREFIX) ||
@@ -659,6 +686,7 @@ async function handleModalSubmit(
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const mode = interaction.fields.getTextInputValue(CUSTOM_IDS.LFP_MODE_INPUT);
+    const code = interaction.fields.getTextInputValue(CUSTOM_IDS.LFP_CODE_INPUT);
     const sizeRaw = Number(
       interaction.fields.getTextInputValue(CUSTOM_IDS.LFP_SIZE_INPUT)
     );
@@ -672,6 +700,7 @@ async function handleModalSubmit(
 
     const res = await createLfpParty(interaction.member, config, {
       mode,
+      code,
       maxSize: Number.isFinite(sizeRaw) ? sizeRaw : 5,
       rank,
       note,
@@ -679,6 +708,24 @@ async function handleModalSubmit(
       fallbackChannel,
     });
     await interaction.editReply({ content: res.message });
+    return;
+  }
+
+  // LFP Update Code Modal Submission
+  if (interaction.customId.startsWith(CUSTOM_IDS.LFP_CODE_MODAL_PREFIX)) {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const partyId = interaction.customId.slice(
+      CUSTOM_IDS.LFP_CODE_MODAL_PREFIX.length
+    );
+    const newCode = interaction.fields.getTextInputValue(CUSTOM_IDS.LFP_CODE_INPUT);
+    const res = await updateLfpPartyCode(
+      partyId,
+      newCode,
+      interaction.member,
+      interaction.message ?? undefined,
+      isStaffMember(interaction.member, config)
+    );
+    await interaction.editReply({ content: res.reply });
     return;
   }
 

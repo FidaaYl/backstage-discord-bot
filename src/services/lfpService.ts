@@ -23,6 +23,7 @@ export interface LfpParty {
   id: string;
   hostId: string;
   mode: string;
+  code: string;
   maxSize: number;
   rank: string;
   note: string;
@@ -35,6 +36,10 @@ export interface LfpParty {
 const activeParties = new Map<string, LfpParty>();
 let lastEventsPingAt = 0;
 const EVENTS_PING_COOLDOWN_MS = 5 * 60 * 1000;
+
+export function getActiveParty(partyId: string): LfpParty | undefined {
+  return activeParties.get(partyId);
+}
 
 function getMemberRankLabel(guild: Guild, userId: string): string {
   const member = guild.members.cache.get(userId);
@@ -60,6 +65,14 @@ export function buildLfpCreateModal(): ModalBuilder {
     .setStyle(TextInputStyle.Short)
     .setRequired(true)
     .setMaxLength(60);
+
+  const codeInput = new TextInputBuilder()
+    .setCustomId(CUSTOM_IDS.LFP_CODE_INPUT)
+    .setLabel('Party Code / Lobby Code (optional)')
+    .setPlaceholder('e.g., ABC123 or RiotID#TAG')
+    .setStyle(TextInputStyle.Short)
+    .setRequired(false)
+    .setMaxLength(40);
 
   const sizeInput = new TextInputBuilder()
     .setCustomId(CUSTOM_IDS.LFP_SIZE_INPUT)
@@ -89,11 +102,38 @@ export function buildLfpCreateModal(): ModalBuilder {
 
   modal.addComponents(
     new ActionRowBuilder<TextInputBuilder>().addComponents(modeInput),
+    new ActionRowBuilder<TextInputBuilder>().addComponents(codeInput),
     new ActionRowBuilder<TextInputBuilder>().addComponents(sizeInput),
     new ActionRowBuilder<TextInputBuilder>().addComponents(rankInput),
     new ActionRowBuilder<TextInputBuilder>().addComponents(noteInput)
   );
 
+  return modal;
+}
+
+export function buildLfpCodeModal(
+  partyId: string,
+  currentCode = ''
+): ModalBuilder {
+  const modal = new ModalBuilder()
+    .setCustomId(`${CUSTOM_IDS.LFP_CODE_MODAL_PREFIX}${partyId}`)
+    .setTitle('🔑 Set / Update Party Code');
+
+  const codeInput = new TextInputBuilder()
+    .setCustomId(CUSTOM_IDS.LFP_CODE_INPUT)
+    .setLabel('Party Code / Lobby Code')
+    .setPlaceholder('e.g., ABC123 or RiotID#TAG (leave blank to clear)')
+    .setStyle(TextInputStyle.Short)
+    .setRequired(false)
+    .setMaxLength(40);
+
+  if (currentCode) {
+    codeInput.setValue(currentCode);
+  }
+
+  modal.addComponents(
+    new ActionRowBuilder<TextInputBuilder>().addComponents(codeInput)
+  );
   return modal;
 }
 
@@ -116,9 +156,10 @@ export async function ensureLfpCreatorPanel(channel: TextChannel): Promise<void>
       [
         'Need teammates for **Valorant** or any squad game? Create a live party card below!',
         '',
-        '• Click **➕ Create LFP Party** (or run `/lfp`) to post a squad request.',
+        '• Click **➕ Create LFP Party** (or run `/lfp`) and drop your **Party Code / Lobby Code** so teammates can join right away.',
         '• If you are already in a Voice Channel (e.g. `〔🔊〕5 stack`), your VC is linked automatically.',
-        '• Players click **✋ Join Party** — once the squad hits full capacity, everyone gets pinged automatically!',
+        '• Host can click **🔑 Update Code** anytime if the lobby code changes.',
+        '• Players click **✋ Join Party** — once the squad hits full capacity, everyone gets pinged with the party code!',
       ].join('\n')
     )
     .setFooter({ text: 'The Backstage • LFP Squad Finder' });
@@ -163,7 +204,6 @@ function buildPartyEmbed(guild: Guild, party: LfpParty): EmbedBuilder {
     return `${crown}<@${uid}>${rankTag}`;
   });
 
-  // Fill empty slots visually
   for (let i = party.players.length; i < party.maxSize; i++) {
     rosterLines.push(`${i + 1}. *Open slot...*`);
   }
@@ -184,19 +224,32 @@ function buildPartyEmbed(guild: Guild, party: LfpParty): EmbedBuilder {
         name: 'Slots',
         value: `**${party.players.length} / ${party.maxSize}**`,
         inline: true,
-      },
-      { name: 'Squad Roster', value: rosterLines.join('\n'), inline: false }
+      }
     )
     .setFooter({ text: `Party ID: ${party.id} • The Backstage LFP` })
     .setTimestamp(party.createdAt);
 
+  if (!party.closed && party.code) {
+    embed.addFields({
+      name: '🔑 Party Code',
+      value: `\`${party.code}\``,
+      inline: true,
+    });
+  }
+
   if (party.voiceChannelId) {
     embed.addFields({
-      name: 'Voice Channel',
+      name: '🔊 Voice Channel',
       value: `<#${party.voiceChannelId}>`,
       inline: true,
     });
   }
+
+  embed.addFields({
+    name: 'Squad Roster',
+    value: rosterLines.join('\n'),
+    inline: false,
+  });
 
   if (party.note) {
     embed.addFields({ name: 'Notes', value: party.note, inline: false });
@@ -221,8 +274,14 @@ function buildPartyButtons(party: LfpParty): ActionRowBuilder<ButtonBuilder> {
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(party.closed),
     new ButtonBuilder()
+      .setCustomId(`${CUSTOM_IDS.LFP_CODE_PREFIX}${party.id}`)
+      .setLabel(party.code ? 'Update Code' : 'Add Code')
+      .setEmoji('🔑')
+      .setStyle(ButtonStyle.Primary)
+      .setDisabled(party.closed),
+    new ButtonBuilder()
       .setCustomId(`${CUSTOM_IDS.LFP_CLOSE_PREFIX}${party.id}`)
-      .setLabel('Close Party')
+      .setLabel('Close')
       .setEmoji('🔒')
       .setStyle(ButtonStyle.Danger)
       .setDisabled(party.closed)
@@ -234,6 +293,7 @@ export async function createLfpParty(
   config: GuildVerificationConfig,
   params: {
     mode: string;
+    code?: string;
     maxSize: number;
     rank?: string;
     note?: string;
@@ -266,6 +326,7 @@ export async function createLfpParty(
     id: partyId,
     hostId: host.id,
     mode: params.mode.trim() || 'Valorant 5 Stack',
+    code: params.code?.trim() || '',
     maxSize: clampedSize,
     rank: params.rank?.trim() || 'Any Rank',
     note: params.note?.trim() || '',
@@ -298,8 +359,47 @@ export async function createLfpParty(
 
   return {
     ok: true,
-    message: `🎮 Your LFP party (**${party.mode}**, 1/${party.maxSize}) is live in <#${targetChannel.id}>!`,
+    message: `🎮 Your LFP party (**${party.mode}**, 1/${party.maxSize}${
+      party.code ? ` • Code: \`${party.code}\`` : ''
+    }) is live in <#${targetChannel.id}>!`,
     party,
+  };
+}
+
+export async function updateLfpPartyCode(
+  partyId: string,
+  newCode: string,
+  actor: GuildMember,
+  message: Message | undefined,
+  isStaff: boolean
+): Promise<{ ok: boolean; reply: string }> {
+  const party = activeParties.get(partyId);
+  if (!party || party.closed) {
+    return { ok: false, reply: 'This LFP party is closed or no longer active.' };
+  }
+
+  if (actor.id !== party.hostId && !isStaff) {
+    return {
+      ok: false,
+      reply: 'Only the party host (or Staff) can update the party code.',
+    };
+  }
+
+  party.code = newCode.trim();
+  if (message) {
+    await message
+      .edit({
+        embeds: [buildPartyEmbed(actor.guild, party)],
+        components: [buildPartyButtons(party)],
+      })
+      .catch(() => null);
+  }
+
+  return {
+    ok: true,
+    reply: party.code
+      ? `🔑 Party code updated to \`${party.code}\`!`
+      : '🔑 Party code cleared.',
   };
 }
 
@@ -312,11 +412,11 @@ export async function handleLfpPartyAction(
 ): Promise<{ ok: boolean; reply: string }> {
   const party = activeParties.get(partyId);
   if (!party) {
-    // Disable stale buttons gracefully if the bot restarted since this old party was posted
     await message.edit({ components: [] }).catch(() => null);
     return {
       ok: false,
-      reply: 'This LFP party has expired or closed. Create a fresh party using **➕ Create LFP Party**!',
+      reply:
+        'This LFP party has expired or closed. Create a fresh party using **➕ Create LFP Party**!',
     };
   }
 
@@ -326,7 +426,12 @@ export async function handleLfpPartyAction(
 
   if (action === 'join') {
     if (party.players.includes(actor.id)) {
-      return { ok: false, reply: 'You are already in this party!' };
+      return {
+        ok: false,
+        reply: party.code
+          ? `You are already in this party! 🔑 Party Code: \`${party.code}\``
+          : 'You are already in this party!',
+      };
     }
     if (party.players.length >= party.maxSize) {
       return { ok: false, reply: 'This party is already full!' };
@@ -344,18 +449,25 @@ export async function handleLfpPartyAction(
         await message.channel
           .send({
             content: `✅ **LFP Party FULL (${party.maxSize}/${party.maxSize})** for **${party.mode}**! ${mentions}${
-              party.voiceChannelId ? ` — hop into <#${party.voiceChannelId}>!` : ''
-            }`,
+              party.code ? `\n🔑 **Party Code:** \`${party.code}\`` : ''
+            }${party.voiceChannelId ? `\n🔊 **Voice:** <#${party.voiceChannelId}>` : ''}`,
             allowedMentions: { users: party.players },
           })
           .catch(() => null);
       }
-      return { ok: true, reply: '🎉 You filled the final spot! Everyone has been pinged.' };
+      return {
+        ok: true,
+        reply: `🎉 You filled the final spot! Everyone has been pinged.${
+          party.code ? `\n🔑 **Party Code:** \`${party.code}\`` : ''
+        }`,
+      };
     }
 
     return {
       ok: true,
-      reply: `✅ Joined **${party.mode}** (${party.players.length}/${party.maxSize})!`,
+      reply: `✅ Joined **${party.mode}** (${party.players.length}/${party.maxSize})!${
+        party.code ? `\n🔑 **Party Code:** \`${party.code}\`` : ''
+      }${party.voiceChannelId ? `\n🔊 **Voice:** <#${party.voiceChannelId}>` : ''}`,
     };
   }
 
