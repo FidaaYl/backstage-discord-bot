@@ -1,0 +1,25 @@
+{
+  "name": "backstage-discord-bot",
+  "version": "1.0.0",
+  "description": "Voice Verification & Server Configurator Bot for The Backstage Discord server",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "start:ts": "tsx src/index.ts",
+    "setup": "tsx src/scripts/run-setup.ts",
+    "deploy-commands": "tsx src/scripts/deploy-commands.ts",
+    "check": "tsx src/scripts/health-check.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3",
+    "dotenv": "^16.4.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
