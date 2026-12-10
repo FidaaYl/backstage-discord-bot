@@ -17,6 +17,8 @@ export const ROLE_COLORS = {
 export const CATEGORY_NAMES = {
   VERIFICATION: '┗⎯⎯|🎙️|VERIFICATION|🎙️|⎯⎯┑',
   STAFF_VERIFY: '┗⎯⎯|🛡️|VERIFY STAFF|🛡️|⎯⎯┑',
+  GIRLS_ONLY: '┗⎯⎯|🌸|GIRLS ONLY|🌸|⎯⎯┑',
+  VOICE_CLEAN: '┗⎯⎯⎯|🔊|VOICE|🔊|⎯⎯⎯┑',
   BACKSTAGE_MAIN: '┗⎯⎯|🎭|THE BACKSTAGE|🎭|⎯⎯┑',
 } as const;
 
@@ -30,6 +32,15 @@ export const CHANNEL_NAMES = {
   VERIFICATION_LOGS: '📜・verify-logs',
   AUTOMOD_LOGS: '🚨・automod-logs',
   LFP: '🎮・lfp',
+  MEDIA_CLIPS: '🖼️・media-clips',
+  BOT_COMMANDS: '🤖・bot-commands',
+  MUSIC: '🎵・music',
+  GIRLS_CHAT: '🌸・girls-chat',
+  GIRLS_MEDIA: '🖼️・girls-media',
+  GIRLS_LOUNGE: '〔🌸〕Girls Lounge',
+  GIRLS_5STACK: '〔🌸〕Girls 5-Stack',
+  VOICE_PUBLIC_1: '〔🔊〕Public #1',
+  VOICE_DUO_TRIO: '〔🔊〕Duo / Trio',
   // Optional starter rooms
   ANNOUNCEMENTS: '📌・announcements',
   GENERAL: '💬・main-chat',

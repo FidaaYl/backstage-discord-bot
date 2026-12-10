@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -33,7 +35,40 @@ export interface LfpParty {
   createdAt: number;
 }
 
-const activeParties = new Map<string, LfpParty>();
+const PARTIES_PATH = path.resolve(process.cwd(), 'data', 'parties.json');
+const PARTY_TTL_MS = 6 * 60 * 60 * 1000; // Auto-expire LFP parties after 6 hours
+
+function loadPersistedParties(): Map<string, LfpParty> {
+  const map = new Map<string, LfpParty>();
+  try {
+    if (!fs.existsSync(PARTIES_PATH)) return map;
+    const raw = JSON.parse(fs.readFileSync(PARTIES_PATH, 'utf8')) as LfpParty[];
+    const now = Date.now();
+    for (const p of raw) {
+      if (!p.closed && now - p.createdAt < PARTY_TTL_MS) {
+        map.set(p.id, p);
+      }
+    }
+  } catch {
+    // ignore corrupt/missing file
+  }
+  return map;
+}
+
+function persistParties(map: Map<string, LfpParty>): void {
+  try {
+    fs.mkdirSync(path.dirname(PARTIES_PATH), { recursive: true });
+    const now = Date.now();
+    const list = [...map.values()].filter(
+      (p) => !p.closed && now - p.createdAt < PARTY_TTL_MS
+    );
+    fs.writeFileSync(PARTIES_PATH, JSON.stringify(list, null, 2), 'utf8');
+  } catch {
+    // non-fatal on read-only fs
+  }
+}
+
+const activeParties = loadPersistedParties();
 let lastEventsPingAt = 0;
 const EVENTS_PING_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -337,6 +372,7 @@ export async function createLfpParty(
   };
 
   activeParties.set(partyId, party);
+  persistParties(activeParties);
 
   let content: string | undefined;
   let allowedRoles: string[] = [];
@@ -386,6 +422,7 @@ export async function updateLfpPartyCode(
   }
 
   party.code = newCode.trim();
+  persistParties(activeParties);
   if (message) {
     await message
       .edit({
@@ -438,6 +475,7 @@ export async function handleLfpPartyAction(
     }
 
     party.players.push(actor.id);
+    persistParties(activeParties);
     await message.edit({
       embeds: [buildPartyEmbed(actor.guild, party)],
       components: [buildPartyButtons(party)],
@@ -484,6 +522,7 @@ export async function handleLfpPartyAction(
     } else if (party.hostId === actor.id) {
       party.hostId = party.players[0];
     }
+    persistParties(activeParties);
 
     await message.edit({
       embeds: [buildPartyEmbed(actor.guild, party)],
@@ -503,6 +542,7 @@ export async function handleLfpPartyAction(
 
   party.closed = true;
   activeParties.delete(party.id);
+  persistParties(activeParties);
   await message.edit({
     embeds: [buildPartyEmbed(actor.guild, party)],
     components: [buildPartyButtons(party)],

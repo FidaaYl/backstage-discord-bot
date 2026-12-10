@@ -18,6 +18,7 @@ export interface GuildVerificationConfig {
   categories: {
     verificationId: string;
     staffVerifyId: string;
+    girlsOnlyId?: string;
     statsCategoryId?: string;
     chatCategoryId?: string;
   };
@@ -30,6 +31,7 @@ export interface GuildVerificationConfig {
     verificationLogsId: string;
     automodLogsId?: string;
     lfpId?: string;
+    girlsChatId?: string;
     statsMembersId?: string;
     statsVerifiedId?: string;
     statsVoiceId?: string;
@@ -139,6 +141,11 @@ export async function discoverGuildConfigFromDiscord(
       c.type === ChannelType.GuildCategory &&
       c.name.toLowerCase() === CATEGORY_NAMES.STAFF_VERIFY.toLowerCase()
   );
+  const girlsCat = guild.channels.cache.find(
+    (c) =>
+      c.type === ChannelType.GuildCategory &&
+      /girls\s*only/i.test(c.name)
+  );
   const statsCat = guild.channels.cache.find(
     (c) =>
       c.type === ChannelType.GuildCategory && /server\s*stats/i.test(c.name)
@@ -169,6 +176,7 @@ export async function discoverGuildConfigFromDiscord(
   const verifyLogs = findText(CHANNEL_NAMES.VERIFICATION_LOGS);
   const automodLogs = findText(CHANNEL_NAMES.AUTOMOD_LOGS);
   const lfpChannel = findText(CHANNEL_NAMES.LFP);
+  const girlsChat = findText(CHANNEL_NAMES.GIRLS_CHAT);
 
   if (
     !staffRole ||
@@ -244,6 +252,7 @@ export async function discoverGuildConfigFromDiscord(
     categories: {
       verificationId: verificationCat.id,
       staffVerifyId: staffCat.id,
+      girlsOnlyId: girlsCat?.id,
       statsCategoryId: statsCat?.id,
       chatCategoryId: chatCat?.id,
     },
@@ -256,6 +265,7 @@ export async function discoverGuildConfigFromDiscord(
       verificationLogsId: verifyLogs.id,
       automodLogsId: automodLogs?.id,
       lfpId: lfpChannel?.id,
+      girlsChatId: girlsChat?.id,
       statsMembersId,
       statsVerifiedId,
       statsVoiceId,

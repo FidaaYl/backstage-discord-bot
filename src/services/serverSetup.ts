@@ -196,7 +196,8 @@ async function ensureVoiceChannel(
   preferredId: string | undefined,
   name: string,
   permissionOverwrites: OverwriteResolvable[],
-  report: { created: string[]; reused: string[] }
+  report: { created: string[]; reused: string[] },
+  userLimit = 0
 ): Promise<VoiceChannel> {
   let existing: GuildBasedChannel | undefined;
   if (preferredId) {
@@ -214,8 +215,9 @@ async function ensureVoiceChannel(
   if (existing && existing.type === ChannelType.GuildVoice) {
     await existing.edit({
       parent: parent.id,
+      userLimit,
       permissionOverwrites,
-      reason: 'Syncing verification voice channel',
+      reason: 'Syncing voice channel',
     });
     report.reused.push(existing.name);
     return existing;
@@ -225,11 +227,45 @@ async function ensureVoiceChannel(
     name,
     type: ChannelType.GuildVoice,
     parent: parent.id,
+    userLimit,
     permissionOverwrites,
-    reason: 'The Backstage Voice Verification automated setup',
+    reason: 'The Backstage automated setup',
   });
   report.created.push(created.name);
   return created;
+}
+
+async function ensureGirlsWelcomePanel(channel: TextChannel): Promise<void> {
+  const botId = channel.client.user.id;
+  const embed = new EmbedBuilder()
+    .setColor(0xf47fff)
+    .setTitle('🌸 Welcome to the Girls Only Lounge')
+    .setDescription(
+      [
+        'This private space is exclusively for **voice-verified female members** (`🌸・Girl`) of **The Backstage**.',
+        '',
+        '• **#🌸・girls-chat** — Chill chat, talk, and hang out freely.',
+        '• **#🖼️・girls-media** — Share clips, setups, outfits, memes, and photos.',
+        '• **〔🌸〕Girls Lounge** & **〔🌸〕Girls 5-Stack** — Private voice rooms for hanging out and Valorant squads.',
+        '',
+        '> Respect everyone’s privacy — what’s shared in Girls Only stays in Girls Only.',
+      ].join('\n')
+    )
+    .setFooter({ text: 'The Backstage • Verified Girls Only' });
+
+  const recent = await channel.messages.fetch({ limit: 15 });
+  const existing = recent.find(
+    (m) =>
+      m.author.id === botId &&
+      m.embeds.some((e) => e.title?.includes('Girls Only Lounge'))
+  );
+
+  if (existing) {
+    await existing.edit({ embeds: [embed] });
+  } else {
+    const sent = await channel.send({ embeds: [embed] });
+    await sent.pin().catch(() => null);
+  }
 }
 
 async function ensureHowToVerifyPanel(
@@ -779,12 +815,50 @@ export async function runServerSetup(
     channelReport
   );
 
-  // 3b. Ensure #🎮・lfp inside CHAT category (or fallback to main category)
+  // 3b. Ensure #🎮・lfp + clean missing CHAT rooms inside CHAT category
   const chatCategory = guild.channels.cache.find(
     (c): c is CategoryChannel =>
       c.type === ChannelType.GuildCategory && /\bchat\b/i.test(c.name)
   );
   let lfpChannel: TextChannel | undefined;
+  const verifiedChatOverwrites: OverwriteResolvable[] = [
+    {
+      id: everyoneId,
+      deny: [PermissionFlagsBits.ViewChannel],
+    },
+    {
+      id: unverifiedRole.id,
+      deny: [PermissionFlagsBits.ViewChannel],
+    },
+    {
+      id: verifiedRole.id,
+      allow: [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.ReadMessageHistory,
+        PermissionFlagsBits.AttachFiles,
+        PermissionFlagsBits.EmbedLinks,
+        PermissionFlagsBits.AddReactions,
+      ],
+    },
+    ...staffFullOverwrites([
+      PermissionFlagsBits.ViewChannel,
+      PermissionFlagsBits.SendMessages,
+      PermissionFlagsBits.ReadMessageHistory,
+      PermissionFlagsBits.ManageMessages,
+    ]),
+    {
+      id: botMember.id,
+      allow: [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.EmbedLinks,
+        PermissionFlagsBits.ManageMessages,
+        PermissionFlagsBits.ReadMessageHistory,
+      ],
+    },
+  ];
+
   if (chatCategory) {
     lfpChannel = await ensureTextChannel(
       guild,
@@ -792,43 +866,263 @@ export async function runServerSetup(
       prev?.channels.lfpId,
       CHANNEL_NAMES.LFP,
       'Looking For Party (LFP) — create or join Valorant & gaming squads live!',
-      [
-        {
-          id: everyoneId,
-          deny: [PermissionFlagsBits.ViewChannel],
-        },
-        {
-          id: unverifiedRole.id,
-          deny: [PermissionFlagsBits.ViewChannel],
-        },
-        {
-          id: verifiedRole.id,
-          allow: [
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.ReadMessageHistory,
-          ],
-        },
-        ...staffFullOverwrites([
-          PermissionFlagsBits.ViewChannel,
-          PermissionFlagsBits.SendMessages,
-          PermissionFlagsBits.ReadMessageHistory,
-          PermissionFlagsBits.ManageMessages,
-        ]),
-        {
-          id: botMember.id,
-          allow: [
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.EmbedLinks,
-            PermissionFlagsBits.ManageMessages,
-            PermissionFlagsBits.ReadMessageHistory,
-          ],
-        },
-      ],
+      verifiedChatOverwrites,
       channelReport
     );
     await ensureLfpCreatorPanel(lfpChannel);
+
+    await ensureTextChannel(
+      guild,
+      chatCategory,
+      undefined,
+      CHANNEL_NAMES.MEDIA_CLIPS,
+      'Share Valorant aces, clips, screenshots, setups, and memes.',
+      verifiedChatOverwrites,
+      channelReport
+    );
+
+    await ensureTextChannel(
+      guild,
+      chatCategory,
+      undefined,
+      CHANNEL_NAMES.BOT_COMMANDS,
+      'Run bot slash commands, checks, and stats here to keep main chat clean.',
+      verifiedChatOverwrites,
+      channelReport
+    );
+
+    await ensureTextChannel(
+      guild,
+      chatCategory,
+      undefined,
+      CHANNEL_NAMES.MUSIC,
+      'Share tracks, playlists, and music bot requests.',
+      verifiedChatOverwrites,
+      channelReport
+    );
+  }
+
+  // 3b-2. Polish VOICE category (fix header, add Public #1, Duo/Trio, clean 5 Stack #1/#2, AFK at bottom)
+  const voiceCategory = guild.channels.cache.find(
+    (c): c is CategoryChannel =>
+      c.type === ChannelType.GuildCategory && /voice/i.test(c.name)
+  );
+  if (voiceCategory) {
+    if (voiceCategory.name !== CATEGORY_NAMES.VOICE_CLEAN) {
+      await voiceCategory
+        .setName(CATEGORY_NAMES.VOICE_CLEAN, 'Polishing Voice category header')
+        .catch(() => null);
+    }
+
+    const verifiedVoiceOverwrites: OverwriteResolvable[] = [
+      {
+        id: everyoneId,
+        deny: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect],
+      },
+      {
+        id: unverifiedRole.id,
+        deny: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect],
+      },
+      {
+        id: verifiedRole.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.Connect,
+          PermissionFlagsBits.Speak,
+          PermissionFlagsBits.UseVAD,
+          PermissionFlagsBits.Stream,
+        ],
+      },
+      ...staffFullOverwrites([
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.Connect,
+        PermissionFlagsBits.Speak,
+        PermissionFlagsBits.UseVAD,
+        PermissionFlagsBits.MoveMembers,
+        PermissionFlagsBits.MuteMembers,
+        PermissionFlagsBits.DeafenMembers,
+      ]),
+      {
+        id: botMember.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.Connect,
+          PermissionFlagsBits.MoveMembers,
+        ],
+      },
+    ];
+
+    const pub1 = await ensureVoiceChannel(
+      guild,
+      voiceCategory,
+      undefined,
+      CHANNEL_NAMES.VOICE_PUBLIC_1,
+      verifiedVoiceOverwrites,
+      channelReport,
+      0
+    );
+    await pub1.setPosition(0).catch(() => null);
+
+    // Clean up existing "5 stack" channels into consistent "〔🔊〕5 Stack #1" / "#2" with 5-user limit
+    const existingFiveStacks = [...guild.channels.cache.values()]
+      .filter(
+        (c): c is VoiceChannel =>
+          c.type === ChannelType.GuildVoice &&
+          c.parentId === voiceCategory.id &&
+          /5\s*stack/i.test(c.name)
+      )
+      .sort((a, b) => a.position - b.position);
+
+    for (let i = 0; i < existingFiveStacks.length; i++) {
+      const targetName = `〔🔊〕5 Stack #${i + 1}`;
+      await existingFiveStacks[i]
+        .edit({
+          name: targetName,
+          userLimit: 5,
+          permissionOverwrites: verifiedVoiceOverwrites,
+          reason: 'Standardizing 5 Stack voice room naming and 5-player cap',
+        })
+        .catch(() => null);
+    }
+
+    await ensureVoiceChannel(
+      guild,
+      voiceCategory,
+      undefined,
+      CHANNEL_NAMES.VOICE_DUO_TRIO,
+      verifiedVoiceOverwrites,
+      channelReport,
+      3
+    );
+
+    // Ensure AFK channel sits at bottom and disables Speak
+    const afkCh = guild.channels.cache.find(
+      (c): c is VoiceChannel =>
+        c.type === ChannelType.GuildVoice &&
+        c.parentId === voiceCategory.id &&
+        /afk/i.test(c.name)
+    );
+    if (afkCh) {
+      await afkCh.permissionOverwrites
+        .edit(
+          verifiedRole.id,
+          { ViewChannel: true, Connect: true, Speak: false },
+          { reason: 'Keeping AFK room silent' }
+        )
+        .catch(() => null);
+      const voiceKidsCount = guild.channels.cache.filter(
+        (c) => c.parentId === voiceCategory.id && c.type === ChannelType.GuildVoice
+      ).size;
+      await afkCh.setPosition(Math.max(0, voiceKidsCount - 1)).catch(() => null);
+    }
+  }
+
+  // 3b-3. Ensure GIRLS ONLY Category (strictly for verified females with 🌸・Girl role!)
+  const boyRoleEarly = guild.roles.cache.find((r) => /boy/i.test(r.name));
+  const girlRoleEarly = guild.roles.cache.find((r) => /girl/i.test(r.name));
+  let girlsOnlyCategory: CategoryChannel | undefined;
+  let girlsChatChannel: TextChannel | undefined;
+
+  if (girlRoleEarly) {
+    const girlsOverwrites: OverwriteResolvable[] = [
+      {
+        id: everyoneId,
+        deny: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect],
+      },
+      {
+        id: unverifiedRole.id,
+        deny: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect],
+      },
+      {
+        id: verifiedRole.id,
+        deny: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect],
+      },
+      ...(boyRoleEarly
+        ? [
+            {
+              id: boyRoleEarly.id,
+              deny: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect],
+            },
+          ]
+        : []),
+      {
+        id: girlRoleEarly.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.AttachFiles,
+          PermissionFlagsBits.EmbedLinks,
+          PermissionFlagsBits.AddReactions,
+          PermissionFlagsBits.Connect,
+          PermissionFlagsBits.Speak,
+          PermissionFlagsBits.UseVAD,
+          PermissionFlagsBits.Stream,
+        ],
+      },
+      {
+        id: botMember.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.EmbedLinks,
+          PermissionFlagsBits.ManageMessages,
+          PermissionFlagsBits.Connect,
+          PermissionFlagsBits.ManageChannels,
+        ],
+      },
+    ];
+
+    girlsOnlyCategory = await ensureCategory(
+      guild,
+      prev?.categories.girlsOnlyId,
+      CATEGORY_NAMES.GIRLS_ONLY,
+      girlsOverwrites,
+      channelReport,
+      5
+    );
+
+    girlsChatChannel = await ensureTextChannel(
+      guild,
+      girlsOnlyCategory,
+      prev?.channels.girlsChatId,
+      CHANNEL_NAMES.GIRLS_CHAT,
+      'Private chat exclusively for voice-verified female members of The Backstage.',
+      girlsOverwrites,
+      channelReport
+    );
+    await ensureGirlsWelcomePanel(girlsChatChannel);
+
+    await ensureTextChannel(
+      guild,
+      girlsOnlyCategory,
+      undefined,
+      CHANNEL_NAMES.GIRLS_MEDIA,
+      'Private media, clips, setups, and photos for verified female members.',
+      girlsOverwrites,
+      channelReport
+    );
+
+    await ensureVoiceChannel(
+      guild,
+      girlsOnlyCategory,
+      undefined,
+      CHANNEL_NAMES.GIRLS_LOUNGE,
+      girlsOverwrites,
+      channelReport,
+      0
+    );
+
+    await ensureVoiceChannel(
+      guild,
+      girlsOnlyCategory,
+      undefined,
+      CHANNEL_NAMES.GIRLS_5STACK,
+      girlsOverwrites,
+      channelReport,
+      5
+    );
   }
 
   // 3c. Ensure Live Server Stats voice counters inside SERVER STATS
@@ -960,7 +1254,11 @@ export async function runServerSetup(
   }
 
   // 5. Lock existing public categories & channels behind Verified role
-  const protectedCategoryIds = new Set([verificationCategory.id, staffCategory.id]);
+  const protectedCategoryIds = new Set([
+    verificationCategory.id,
+    staffCategory.id,
+    ...(girlsOnlyCategory ? [girlsOnlyCategory.id] : []),
+  ]);
   const protectedChannelIds = new Set([
     howToVerifyChannel.id,
     verificationChatChannel.id,
@@ -1115,7 +1413,13 @@ export async function runServerSetup(
       await channel.permissionOverwrites.edit(
         verifiedRole.id,
         isVoiceLike
-          ? { ViewChannel: true, Connect: true }
+          ? {
+              ViewChannel: true,
+              Connect: true,
+              Speak: !/afk/i.test(channel.name),
+              UseVAD: true,
+              Stream: !/afk/i.test(channel.name),
+            }
           : { ViewChannel: true },
         { reason: 'Unlocking channel for Verified members' }
       );
@@ -1173,6 +1477,7 @@ export async function runServerSetup(
     categories: {
       verificationId: verificationCategory.id,
       staffVerifyId: staffCategory.id,
+      girlsOnlyId: girlsOnlyCategory?.id,
       statsCategoryId: statsCategory?.id,
       chatCategoryId: chatCategory?.id,
     },
@@ -1185,6 +1490,7 @@ export async function runServerSetup(
       verificationLogsId: verificationLogsChannel.id,
       automodLogsId: automodLogsChannel.id,
       lfpId: lfpChannel?.id,
+      girlsChatId: girlsChatChannel?.id,
       statsMembersId,
       statsVerifiedId,
       statsVoiceId,

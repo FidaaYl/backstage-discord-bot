@@ -562,6 +562,19 @@ export async function unverifyMember(
     );
   }
 
+  // Also strip gender & Member roles so unverified accounts cannot access Girls Only or main rooms
+  for (const extraRoleId of [
+    config.roles.girlId,
+    config.roles.boyId,
+    config.roles.memberId,
+  ]) {
+    if (extraRoleId && target.roles.cache.has(extraRoleId)) {
+      await target.roles
+        .remove(extraRoleId, `Unverified by ${staff.user.tag}: ${safeReason}`)
+        .catch(() => null);
+    }
+  }
+
   if (
     config.roles.unverifiedId &&
     !target.roles.cache.has(config.roles.unverifiedId)
