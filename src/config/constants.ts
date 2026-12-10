@@ -67,13 +67,22 @@ export const VALORANT_RANK_NAMES = [
   'Iron',
 ] as const;
 
+export const VALORANT_AGENT_CLASSES = [
+  'Duelist',
+  'Controller',
+  'Sentinel',
+  'Initiator',
+] as const;
+
 export const EMBED_COLORS = {
   PRIMARY: 0x5865f2,
   SUCCESS: 0x2ecc71,
   WARNING: 0xf1c40f,
   DANGER: 0xe74c3c,
   NEUTRAL: 0x2b2d31,
-  LFP: 0xff4655, // Valorant crimson accent
+  LFP: 0xff4655,     // Valorant crimson accent
+  GIRLS: 0xf47fff,   // Soft sakura pink accent
+  WELCOME: 0x2ecc71, // Emerald welcome accent
 } as const;
 
 export const CUSTOM_IDS = {
@@ -94,6 +103,7 @@ export const CUSTOM_IDS = {
   LFP_LEAVE_PREFIX: 'lfp:leave:',
   LFP_CODE_PREFIX: 'lfp:code:',
   LFP_CODE_MODAL_PREFIX: 'lfp:code-modal:',
+  LFP_BUMP_PREFIX: 'lfp:bump:',
   LFP_CLOSE_PREFIX: 'lfp:close:',
   LFP_MODE_INPUT: 'mode',
   LFP_CODE_INPUT: 'code',

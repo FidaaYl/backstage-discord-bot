@@ -235,23 +235,34 @@ async function ensureVoiceChannel(
   return created;
 }
 
-async function ensureGirlsWelcomePanel(channel: TextChannel): Promise<void> {
+export async function ensureGirlsWelcomePanel(channel: TextChannel): Promise<void> {
   const botId = channel.client.user.id;
+  const guildIcon = channel.guild.iconURL({ size: 256 });
   const embed = new EmbedBuilder()
-    .setColor(0xf47fff)
+    .setColor(EMBED_COLORS.GIRLS)
+    .setAuthor({
+      name: `${channel.guild.name} • Private Safe Space`,
+      iconURL: guildIcon ?? undefined,
+    })
     .setTitle('🌸 Welcome to the Girls Only Lounge')
     .setDescription(
       [
-        'This private space is exclusively for **voice-verified female members** (`🌸・Girl`) of **The Backstage**.',
+        'This private category is exclusively for **voice-verified female members** (`🌸・Girl`).',
         '',
-        '• **#🌸・girls-chat** — Chill chat, talk, and hang out freely.',
-        '• **#🖼️・girls-media** — Share clips, setups, outfits, memes, and photos.',
-        '• **〔🌸〕Girls Lounge** & **〔🌸〕Girls 5-Stack** — Private voice rooms for hanging out and Valorant squads.',
+        '**Your Private Rooms**',
+        '💬 **#🌸・girls-chat** — Hang out, chat, and connect freely.',
+        '🖼️ **#🖼️・girls-media** — Clips, setups, outfits, memes, and photos.',
+        '🎙️ **〔🌸〕Girls Lounge** — Chill private voice room.',
+        '🎮 **〔🌸〕Girls 5-Stack** — Private 5-player squad room for Valorant & games.',
         '',
-        '> Respect everyone’s privacy — what’s shared in Girls Only stays in Girls Only.',
+        '> 🔒 *Privacy first: what’s shared in Girls Only stays in Girls Only.*',
       ].join('\n')
     )
     .setFooter({ text: 'The Backstage • Verified Girls Only' });
+
+  if (guildIcon) {
+    embed.setThumbnail(guildIcon);
+  }
 
   const recent = await channel.messages.fetch({ limit: 15 });
   const existing = recent.find(
@@ -268,29 +279,92 @@ async function ensureGirlsWelcomePanel(channel: TextChannel): Promise<void> {
   }
 }
 
-async function ensureHowToVerifyPanel(
+export async function ensureBotGuidePanel(
+  channel: TextChannel,
+  lfpChannelId?: string
+): Promise<void> {
+  const botId = channel.client.user.id;
+  const guildIcon = channel.guild.iconURL({ size: 256 });
+
+  const embed = new EmbedBuilder()
+    .setColor(EMBED_COLORS.PRIMARY)
+    .setAuthor({
+      name: `${channel.guild.name} • Command Center`,
+      iconURL: guildIcon ?? undefined,
+    })
+    .setTitle('🤖 Backstage Guard — Quick Guide')
+    .setDescription(
+      [
+        'Use this channel for bot commands so `#💬・main-chat` stays clean.',
+        '',
+        '**🎮 Member Commands**',
+        `• \`/lfp\` — Create a live Looking For Party squad card${
+          lfpChannelId ? ` in <#${lfpChannelId}>` : ''
+        } (with Party Code, Rank & VC link)`,
+        '• `/lfp-list` — View all open LFP parties live right now',
+        '',
+        '**🛡️ Staff & Verifier Commands**',
+        '• `/verify` · `/pull` · `/reject` · `/unverify` — Voice Verification controls',
+        '• `/gender` — Assign or update a member’s `☁️・Boy` / `🌸・Girl` role',
+        '• `/banword add|remove|list` — Manage 24/7 Discord AutoMod banned keywords',
+        '• `/strikes` — View or reset a member’s 3-strike AutoMod count',
+        '• `/verify-status` · `/refresh-stats` — System health & live Server Stats',
+      ].join('\n')
+    )
+    .setFooter({ text: 'The Backstage • Backstage Guard 24/7' });
+
+  if (guildIcon) {
+    embed.setThumbnail(guildIcon);
+  }
+
+  const recent = await channel.messages.fetch({ limit: 15 });
+  const existing = recent.find(
+    (m) =>
+      m.author.id === botId &&
+      m.embeds.some((e) => e.title?.includes('Backstage Guard — Quick Guide'))
+  );
+
+  if (existing) {
+    await existing.edit({ embeds: [embed] });
+  } else {
+    const sent = await channel.send({ embeds: [embed] });
+    await sent.pin().catch(() => null);
+  }
+}
+
+export async function ensureHowToVerifyPanel(
   channel: TextChannel,
   waitingRoomId: string,
   guildName: string
 ): Promise<void> {
   const botId = channel.client.user.id;
+  const guildIcon = channel.guild.iconURL({ size: 256 });
+
   const embed = new EmbedBuilder()
     .setColor(EMBED_COLORS.PRIMARY)
-    .setTitle(`🎙️ Welcome to ${guildName} — Voice Verification`)
+    .setAuthor({
+      name: `${guildName} • Entry Gate`,
+      iconURL: guildIcon ?? undefined,
+    })
+    .setTitle('🎙️ Voice Verification Required')
     .setDescription(
       [
-        'To keep **The Backstage** safe and authentic, every new member completes a quick voice check before the full server unlocks.',
+        'To keep **The Backstage** safe, friendly, and troll-free, every new member completes a quick **15-second voice check** before entering.',
         '',
-        '### How to get verified',
-        `1. **Join <#${waitingRoomId}>** and wait patiently.`,
-        '2. **Staff gets alerted automatically** — a verifier will pull you into a private Verify Room.',
-        '3. **Say hello on mic** for a quick voice check.',
-        '4. Once approved, you receive the **Verified** role and **all Backstage rooms & channels unlock automatically**.',
+        '**How to Unlock the Server**',
+        `1️⃣ **Join <#${waitingRoomId}>** and stay connected.`,
+        '2️⃣ **Wait for Staff** — a verifier is alerted automatically and will pull you into a private **Verify Room**.',
+        '3️⃣ **Say hello on mic** — quick voice check so Staff can verify you and assign your role.',
+        '4️⃣ **Instant Unlock** — gain access to **Chat, Voice, Valorant LFP, Self-Roles**, and **Girls Only** *(for verified females)*!',
         '',
-        '> Already sitting in the Waiting Room? Tap the button below to notify available Staff.',
+        '> 🔔 Already sitting in the Waiting Room? Tap the button below to nudge online Staff.',
       ].join('\n')
     )
     .setFooter({ text: 'The Backstage • Voice Verification System' });
+
+  if (guildIcon) {
+    embed.setThumbnail(guildIcon);
+  }
 
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
@@ -881,7 +955,7 @@ export async function runServerSetup(
       channelReport
     );
 
-    await ensureTextChannel(
+    const botCommandsChannel = await ensureTextChannel(
       guild,
       chatCategory,
       undefined,
@@ -890,6 +964,7 @@ export async function runServerSetup(
       verifiedChatOverwrites,
       channelReport
     );
+    await ensureBotGuidePanel(botCommandsChannel, lfpChannel.id);
 
     await ensureTextChannel(
       guild,

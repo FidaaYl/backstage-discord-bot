@@ -162,9 +162,13 @@ export const slashCommands = [
     .addBooleanOption((opt) =>
       opt
         .setName('ping_events')
-        .setDescription('Ping @Valorant Events (5-min cooldown)')
+        .setDescription('Ping @Valorant Events (default: true, 3-min cooldown)')
         .setRequired(false)
     ),
+
+  new SlashCommandBuilder()
+    .setName('lfp-list')
+    .setDescription('View all currently open LFP parties across The Backstage'),
 
   new SlashCommandBuilder()
     .setName('banword')

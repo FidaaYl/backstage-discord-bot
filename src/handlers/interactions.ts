@@ -25,9 +25,11 @@ import {
 import {
   buildLfpCodeModal,
   buildLfpCreateModal,
+  bumpLfpParty,
   createLfpParty,
   getActiveParty,
   handleLfpPartyAction,
+  listOpenParties,
   updateLfpPartyCode,
 } from '../services/lfpService.js';
 import { runServerSetup } from '../services/serverSetup.js';
@@ -162,6 +164,46 @@ async function handleSlashCommand(
     return;
   }
 
+  // /lfp-list — view all currently open LFP parties
+  if (interaction.commandName === 'lfp-list') {
+    if (!isVerifiedMember(actor, config)) {
+      await interaction.reply({
+        content: 'Complete Voice Verification first to view LFP parties.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const open = listOpenParties();
+    if (open.length === 0) {
+      await interaction.reply({
+        content: `🎮 No open LFP parties right now — start one in ${
+          config.channels.lfpId ? `<#${config.channels.lfpId}>` : '`/lfp`'
+        }!`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const lines = open.slice(0, 10).map((p) => {
+      const jump = p.messageId
+        ? `[Join](https://discord.com/channels/${guild.id}/${p.channelId}/${p.messageId})`
+        : `<#${p.channelId}>`;
+      const codeStr = p.code ? ` · 🔑 \`${p.code}\`` : '';
+      return `• **${p.mode}** (${p.players.length}/${p.maxSize}) · \`${p.rank}\`${codeStr} — ${jump}`;
+    });
+
+    const embed = new EmbedBuilder()
+      .setColor(EMBED_COLORS.LFP)
+      .setTitle(`🎮 Active LFP Parties (${open.length})`)
+      .setDescription(lines.join('\n'))
+      .setFooter({ text: 'The Backstage • Live LFP Board' })
+      .setTimestamp();
+
+    await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+    return;
+  }
+
   // /lfp — available to ALL Verified members & Staff!
   if (interaction.commandName === 'lfp') {
     if (!isVerifiedMember(actor, config)) {
@@ -179,7 +221,7 @@ async function handleSlashCommand(
     const size = interaction.options.getInteger('size') ?? 5;
     const rank = interaction.options.getString('rank') ?? 'Any Rank';
     const note = interaction.options.getString('note') ?? '';
-    const pingEvents = interaction.options.getBoolean('ping_events') ?? false;
+    const pingEvents = interaction.options.getBoolean('ping_events') ?? true;
 
     const fallbackChannel =
       interaction.channel?.type === ChannelType.GuildText
@@ -484,6 +526,20 @@ async function handleButtonInteraction(
     return;
   }
 
+  // LFP Bump Button -> re-showcase open party to #💬・main-chat & ping events
+  if (interaction.customId.startsWith(CUSTOM_IDS.LFP_BUMP_PREFIX)) {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const partyId = interaction.customId.slice(CUSTOM_IDS.LFP_BUMP_PREFIX.length);
+    const res = await bumpLfpParty(
+      partyId,
+      actor,
+      config,
+      isStaffMember(actor, config)
+    );
+    await interaction.editReply({ content: res.reply });
+    return;
+  }
+
   // LFP Join / Leave / Close Buttons
   if (
     interaction.customId.startsWith(CUSTOM_IDS.LFP_JOIN_PREFIX) ||
@@ -704,7 +760,7 @@ async function handleModalSubmit(
       maxSize: Number.isFinite(sizeRaw) ? sizeRaw : 5,
       rank,
       note,
-      pingEvents: false,
+      pingEvents: true,
       fallbackChannel,
     });
     await interaction.editReply({ content: res.message });

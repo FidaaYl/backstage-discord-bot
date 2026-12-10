@@ -74,34 +74,44 @@ function buildQueueEmbed(
   const embed = new EmbedBuilder()
     .setColor(meta.color)
     .setAuthor({
-      name: `${member.user.tag} (${member.id})`,
+      name: `${member.user.tag} • Voice Queue`,
       iconURL: member.user.displayAvatarURL({ size: 128 }),
     })
     .setTitle('🎙️ Voice Verification Request')
+    .setDescription(
+      `**Status:** ${meta.label}\n**Trust:** ${
+        isNewAccount
+          ? `⚠️ **New Account** (${ageDays}d old)`
+          : `🟢 **Established Account** (${ageDays}d old)`
+      }`
+    )
     .setThumbnail(member.user.displayAvatarURL({ size: 256 }))
     .addFields(
-      { name: 'Member', value: `<@${member.id}>`, inline: true },
-      { name: 'Status', value: meta.label, inline: true },
+      { name: '👤 Member', value: `<@${member.id}>`, inline: true },
       {
-        name: 'Account Created',
-        value: `${formatDiscordTimestamp(member.user.createdTimestamp, 'R')} (${ageDays}d old)${
-          isNewAccount ? ' ⚠️ **NEW ACCOUNT**' : ''
-        }`,
-        inline: false,
+        name: '🔊 Voice',
+        value: member.voice.channelId ? `<#${member.voice.channelId}>` : '*Not in VC*',
+        inline: true,
+      },
+      {
+        name: '📅 Created',
+        value: formatDiscordTimestamp(member.user.createdTimestamp, 'R'),
+        inline: true,
       }
     )
+    .setFooter({ text: `User ID: ${member.id} • The Backstage Staff Queue` })
     .setTimestamp();
 
   if (member.joinedTimestamp) {
     embed.addFields({
-      name: 'Joined Server',
+      name: '📥 Joined Server',
       value: formatDiscordTimestamp(member.joinedTimestamp, 'R'),
       inline: true,
     });
   }
 
   if (detail) {
-    embed.addFields({ name: 'Details', value: detail, inline: false });
+    embed.addFields({ name: '📝 Activity', value: `> ${detail}`, inline: false });
   }
 
   return embed;
@@ -432,16 +442,55 @@ export async function approveMember(
     await target.send({ embeds: [dmEmbed] }).catch(() => null);
   }
 
-  // Welcome message in main channel (if configured)
+  // Polished Welcome Embed in main chat (if configured)
   if (config.channels.welcomeChannelId) {
     const welcomeChannel = await fetchTextChannel(
       target.guild,
       config.channels.welcomeChannelId
     );
     if (welcomeChannel) {
+      const selfRolesCh = target.guild.channels.cache.find(
+        (c) => c.type === ChannelType.GuildText && /self-roles/i.test(c.name)
+      );
+      const mediaCh = target.guild.channels.cache.find(
+        (c) => c.type === ChannelType.GuildText && /media-clips/i.test(c.name)
+      );
+
+      const quickLinks = [
+        selfRolesCh ? `🪄 Grab your rank & roles in <#${selfRolesCh.id}>` : null,
+        config.channels.lfpId
+          ? `🎮 Find a squad in <#${config.channels.lfpId}>`
+          : null,
+        mediaCh ? `🖼️ Drop clips & setups in <#${mediaCh.id}>` : null,
+        gender === 'girl' && config.channels.girlsChatId
+          ? `🌸 Girls Only Lounge unlocked in <#${config.channels.girlsChatId}>`
+          : null,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const welcomeEmbed = new EmbedBuilder()
+        .setColor(EMBED_COLORS.WELCOME)
+        .setAuthor({
+          name: `Welcome to ${target.guild.name}!`,
+          iconURL: target.guild.iconURL({ size: 128 }) ?? undefined,
+        })
+        .setDescription(
+          [
+            `🎉 Everyone welcome <@${target.id}>${
+              genderLabel ? ` (${genderLabel})` : ''
+            } — officially **Voice Verified**!`,
+            quickLinks ? `\n${quickLinks}` : '',
+          ].join('\n')
+        )
+        .setThumbnail(target.user.displayAvatarURL({ size: 256 }))
+        .setFooter({ text: `Member #${target.guild.memberCount} • The Backstage` })
+        .setTimestamp();
+
       await welcomeChannel
         .send({
-          content: `🎉 Welcome to **${target.guild.name}**, <@${target.id}>! You're officially verified and unlocked.`,
+          content: `👋 Welcome <@${target.id}>!`,
+          embeds: [welcomeEmbed],
           allowedMentions: { users: [target.id] },
         })
         .catch(() => null);
